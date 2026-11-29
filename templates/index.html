@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sledování tréninků – Michálek Beach</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>Sledování změn tréninků</h1>
+        <p class="subtitle">
+          Sledovaná stránka:
+          <a href="{{ target_url }}" target="_blank" rel="noopener noreferrer">{{ target_url }}</a>
+        </p>
+      </div>
+      <div class="actions">
+        <form method="post" action="{{ url_for('trigger_check') }}">
+          <button type="submit" class="btn btn-primary">Zkontrolovat hned</button>
+        </form>
+        <form method="post" action="{{ url_for('trigger_test_login') }}">
+          <button type="submit" class="btn btn-secondary">Test přihlášení</button>
+        </form>
+        <form method="post" action="{{ url_for('trigger_test_email') }}">
+          <button type="submit" class="btn btn-secondary">Testovací e-mail</button>
+        </form>
+      </div>
+    </header>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flashes">
+          {% for category, message in messages %}
+            <div class="flash flash-{{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Poslední kontrola</div>
+        <div class="stat-value">
+          {% if last_check %}
+            {{ last_check['checked_at'] | cz_dt }}
+          {% else %}
+            Zatím neproběhla
+          {% endif %}
+        </div>
+        <div class="stat-meta">
+          {% if last_check %}
+            {% if last_check['status'] == 'ok' %}
+              <span class="badge badge-ok">OK</span>
+            {% else %}
+              <span class="badge badge-error">Chyba</span>
+            {% endif %}
+          {% endif %}
+          <span>Interval: {{ check_interval_label }}</span>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-label">Aktuální tréninky</div>
+        <div class="stat-value">{{ current_events | length }}</div>
+        <div class="stat-meta">
+          Z toho „{{ match_phrase }}“: <strong>{{ matching_current_count }}</strong>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-label">E-mailové upozornění</div>
+        <div class="stat-value stat-value-sm">{{ mail_to }}</div>
+        <div class="stat-meta">
+          Při novém <strong>{{ match_phrase }}</strong> (odesláno: {{ totals['sent_emails'] }})
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-label">Automatická registrace</div>
+        <div class="stat-value stat-value-sm">
+          {% if auto_register_enabled and rezervuju_email %}
+            <span class="badge badge-ok">Aktivní</span> {{ rezervuju_email }}
+          {% else %}
+            <span class="badge badge-muted">Vypnuto</span>
+          {% endif %}
+        </div>
+        <div class="stat-meta">
+          Jen 1× pro nově přidané (zaregistrováno: <strong>{{ reg_totals['ok_count'] }}</strong>)
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Zaznamenané změny</h2>
+        <div class="filter-tabs">
+          <a href="{{ url_for('index') }}" class="tab {% if not only_alert %}tab-active{% endif %}">
+            Všechny změny
+          </a>
+          <a href="{{ url_for('index', only_alert='1') }}" class="tab {% if only_alert %}tab-active{% endif %}">
+            Jen {{ match_phrase }}
+          </a>
+        </div>
+      </div>
+
+      {% if changes %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kdy</th>
+                <th>Typ</th>
+                <th>Datum tréninku</th>
+                <th>Název tréninku</th>
+                <th>Co se změnilo</th>
+                <th>Registrace</th>
+                <th>E-mail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for ch in changes %}
+                <tr class="{% if ch['matched_alert'] %}row-highlight{% endif %}">
+                  <td class="nowrap">{{ ch['detected_at'] | cz_dt }}</td>
+                  <td class="nowrap">
+                    {% if ch['change_type'] == 'added' %}
+                      <span class="badge badge-added">Přidáno</span>
+                    {% elif ch['change_type'] == 'modified' %}
+                      <span class="badge badge-modified">Změněno</span>
+                    {% else %}
+                      <span class="badge badge-removed">Odebráno</span>
+                    {% endif %}
+                    {% if ch['matched_alert'] %}
+                      <span class="badge badge-watch">Hlídáno</span>
+                    {% endif %}
+                  </td>
+                  <td class="nowrap">{{ ch['event_date'] }}</td>
+                  <td>
+                    <a href="{{ ch['detail_url'] }}" target="_blank" rel="noopener noreferrer">
+                      {{ ch['event_name'] }}
+                    </a>
+                  </td>
+                  <td>{{ ch['details'] }}</td>
+                  <td class="nowrap">
+                    {% if ch['registration_status'] == 'registered' %}
+                      <span class="badge badge-ok" title="{{ ch['registration_message'] or '' }}">Zaregistrováno</span>
+                    {% elif ch['registration_status'] == 'already_registered' %}
+                      <span class="badge badge-info" title="{{ ch['registration_message'] or '' }}">Již přihlášen</span>
+                    {% elif ch['registration_status'] == 'skipped_seen' %}
+                      <span class="badge badge-muted" title="{{ ch['registration_message'] or '' }}">Přeskočeno</span>
+                    {% elif ch['registration_status'] == 'unavailable' %}
+                      <span class="badge badge-modified" title="{{ ch['registration_message'] or '' }}">Nedostupné</span>
+                    {% elif ch['registration_status'] == 'failed' %}
+                      <span class="badge badge-error" title="{{ ch['registration_message'] or '' }}">Chyba</span>
+                    {% else %}
+                      <span class="muted">–</span>
+                    {% endif %}
+                  </td>
+                  <td class="nowrap">
+                    {% if ch['email_sent'] == 1 %}
+                      <span class="badge badge-ok">Odeslán</span>
+                    {% elif ch['email_sent'] == -1 %}
+                      <span class="badge badge-error" title="{{ ch['email_error'] or '' }}">Chyba</span>
+                    {% else %}
+                      <span class="muted">–</span>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="empty-state">
+          {% if only_alert %}
+            Zatím nebyl zaznamenán žádný nově přidaný trénink odpovídající „{{ match_phrase }}“.
+          {% else %}
+            Zatím nebyly zaznamenány žádné změny. Při každé změně na sledované stránce se zde zobrazí přesný čas i popis změny.
+          {% endif %}
+        </p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Historie automatických registrací ({{ registrations | length }})</h2>
+      </div>
+
+      {% if registrations %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kdy</th>
+                <th>ID</th>
+                <th>Datum tréninku</th>
+                <th>Název</th>
+                <th>Stav</th>
+                <th>Podrobnosti</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for reg in registrations %}
+                <tr>
+                  <td class="nowrap">{{ reg['attempted_at'] | cz_dt }}</td>
+                  <td class="nowrap">{{ reg['event_id'] }}</td>
+                  <td class="nowrap">{{ reg['event_date'] }}</td>
+                  <td>
+                    <a href="{{ reg['detail_url'] }}" target="_blank" rel="noopener noreferrer">
+                      {{ reg['event_name'] }}
+                    </a>
+                  </td>
+                  <td class="nowrap">
+                    {% if reg['status'] == 'registered' %}
+                      <span class="badge badge-ok">Zaregistrováno</span>
+                    {% elif reg['status'] == 'already_registered' %}
+                      <span class="badge badge-info">Již přihlášen</span>
+                    {% elif reg['status'] == 'unavailable' %}
+                      <span class="badge badge-modified">Nedostupné</span>
+                    {% else %}
+                      <span class="badge badge-error">Chyba</span>
+                    {% endif %}
+                  </td>
+                  <td>{{ reg['message'] }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="empty-state">
+          Zatím neproběhla žádná automatická registrace. Jakmile se objeví zcela nová „{{ match_phrase }}“, aplikace tě automaticky přihlásí jednou a ID tréninku si trvale uloží (po případném ručním odhlášení tě už znovu neregistruje).
+        </p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Aktuální tréninky na webu ({{ current_events | length }})</h2>
+      </div>
+
+      {% if current_events %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Datum</th>
+                <th>Název</th>
+                <th>Kapacita</th>
+                <th>Registrovat do</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for ev in current_events %}
+                <tr class="{% if ev['is_watched'] %}row-highlight{% endif %}">
+                  <td class="nowrap">{{ ev['date'] }}</td>
+                  <td>
+                    {{ ev['name'] }}
+                    {% if ev['is_watched'] %}
+                      <span class="badge badge-watch">Hlídáno</span>
+                    {% endif %}
+                  </td>
+                  <td class="nowrap">{{ ev['capacity'] }}</td>
+                  <td class="nowrap">{{ ev['register_till'] }}</td>
+                  <td class="nowrap">
+                    <a href="{{ ev['detail_url'] }}" target="_blank" rel="noopener noreferrer">Otevřít</a>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="empty-state">Zatím nejsou načteny žádné tréninky. Klikni na „Zkontrolovat hned“.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Historie posledních kontrol</h2>
+      </div>
+
+      {% if recent_checks %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Čas kontroly</th>
+                <th>Stav</th>
+                <th>Tréninků</th>
+                <th>Změn</th>
+                <th>E-mailů</th>
+                <th>Poznámka</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for c in recent_checks %}
+                <tr>
+                  <td class="nowrap">{{ c['checked_at'] | cz_dt }}</td>
+                  <td class="nowrap">
+                    {% if c['status'] == 'ok' %}
+                      <span class="badge badge-ok">OK</span>
+                    {% else %}
+                      <span class="badge badge-error">Chyba</span>
+                    {% endif %}
+                  </td>
+                  <td>{{ c['events_count'] }}</td>
+                  <td>{{ c['changes_count'] }}</td>
+                  <td>{{ c['emails_sent'] }}</td>
+                  <td>
+                    {% if c['is_baseline'] %}
+                      Úvodní snímek
+                    {% elif c['error_message'] %}
+                      <span class="error-text">{{ c['error_message'] }}</span>
+                    {% else %}
+                      –
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="empty-state">Zatím neproběhla žádná kontrola.</p>
+      {% endif %}
+    </section>
+  </div>
+</body>
+</html>
